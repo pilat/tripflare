@@ -6,7 +6,7 @@ The project is open source; the deployed instance is private (bcrypt auth requir
 
 ## Quick Reference
 
-- **Language:** Go 1.26+
+- **Language:** Go 1.27.5+
 - **Module:** `github.com/pilat/tripflare`
 - **Entry point:** `cmd/tripflare/main.go`
 - **Config:** `config.yaml` (env vars override)
