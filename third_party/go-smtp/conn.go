@@ -1042,34 +1042,39 @@ func (c *Conn) handleBdat(arg string) {
 		var r *io.PipeReader
 		r, c.bdatPipe = io.Pipe()
 
-		c.dataResult = make(chan error, 1)
+		dataResult := make(chan error, 1)
+		c.dataResult = dataResult
+		session := c.Session()
+		status := c.bdatStatus
+		recipients := c.recipients
+		remoteAddr := c.conn.RemoteAddr()
 
 		go func() {
 			defer func() {
 				if err := recover(); err != nil {
-					c.handlePanic(err, c.bdatStatus)
+					c.handlePanic(err, status, remoteAddr)
 
-					c.dataResult <- errPanic
+					dataResult <- errPanic
 					r.CloseWithError(errPanic)
 				}
 			}()
 
 			var err error
 			if !c.server.LMTP {
-				err = c.Session().Data(r)
+				err = session.Data(r)
 			} else {
-				lmtpSession, ok := c.Session().(LMTPSession)
+				lmtpSession, ok := session.(LMTPSession)
 				if !ok {
-					err = c.Session().Data(r)
-					for _, rcpt := range c.recipients {
-						c.bdatStatus.SetStatus(rcpt, err)
+					err = session.Data(r)
+					for _, rcpt := range recipients {
+						status.SetStatus(rcpt, err)
 					}
 				} else {
-					err = lmtpSession.LMTPData(r, c.bdatStatus)
+					err = lmtpSession.LMTPData(r, status)
 				}
 			}
 
-			c.dataResult <- err
+			dataResult <- err
 			r.CloseWithError(err)
 		}()
 	}
@@ -1079,8 +1084,11 @@ func (c *Conn) handleBdat(arg string) {
 		c.lineLimitReader.LineLimit = c.server.MaxLineLength
 	}()
 
-	chunk := io.LimitReader(c.text.R, int64(size))
+	chunk := &io.LimitedReader{R: c.text.R, N: int64(size)}
 	_, err = io.Copy(c.bdatPipe, chunk)
+	if err == nil && chunk.N > 0 {
+		err = io.ErrUnexpectedEOF
+	}
 	if err != nil {
 		// Backend might return an error early using CloseWithError without consuming
 		// the whole chunk.
@@ -1134,13 +1142,13 @@ var errPanic = &SMTPError{
 	Message:      "Internal server error",
 }
 
-func (c *Conn) handlePanic(err interface{}, status *statusCollector) {
+func (c *Conn) handlePanic(err interface{}, status *statusCollector, remoteAddr net.Addr) {
 	if status != nil {
 		status.fillRemaining(errPanic)
 	}
 
 	stack := debug.Stack()
-	c.server.ErrorLog.Printf("panic serving %v: %v\n%s", c.conn.RemoteAddr(), err, stack)
+	c.server.ErrorLog.Printf("panic serving %v: %v\n%s", remoteAddr, err, stack)
 }
 
 func (c *Conn) createStatusCollector() *statusCollector {

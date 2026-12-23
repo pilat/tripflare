@@ -70,11 +70,14 @@ func newDataReader(c *Conn) *dataReader {
 
 func (r *dataReader) Read(b []byte) (n int, err error) {
 	if r.limited {
-		if r.n <= 0 {
-			return 0, ErrDataTooLarge
+		// Probe for the terminator even when the last permitted byte has
+		// been read. The SMTP limit covers message bytes, not framing.
+		n := r.n
+		if n == 0 {
+			n = 1
 		}
-		if int64(len(b)) > r.n {
-			b = b[0:r.n]
+		if int64(len(b)) > n {
+			b = b[0:n]
 		}
 	}
 
@@ -142,6 +145,9 @@ func (r *dataReader) Read(b []byte) (n int, err error) {
 	}
 
 	if r.limited {
+		if int64(n) > r.n {
+			return 0, ErrDataTooLarge
+		}
 		r.n -= int64(n)
 	}
 	return
