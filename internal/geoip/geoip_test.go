@@ -68,6 +68,11 @@ func TestLookup(t *testing.T) {
 			want: Info{CountryCode: "SE", Flag: "\U0001F1F8\U0001F1EA", ASN: 29518, Org: "Bredband2 AB"},
 		},
 		{
+			name: "native ipv6",
+			ip:   "2001:218::1",
+			want: Info{CountryCode: "JP", Flag: "🇯🇵"},
+		},
+		{
 			name: "asn only",
 			ip:   "1.128.0.0",
 			want: Info{ASN: 1221, Org: "Telstra Pty Ltd"},

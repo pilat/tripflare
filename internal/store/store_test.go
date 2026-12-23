@@ -244,3 +244,42 @@ func newTestStore(t *testing.T) Service {
 
 	return s
 }
+
+func TestEventSurvivesReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.db")
+	ctx := t.Context()
+	want := EventRow{
+		Slug: "sample", Type: "http", SourceIP: "2001:db8::1",
+		Timestamp: time.Date(2026, 1, 1, 0, 0, 0, 123456789, time.UTC),
+		Data:      `{"path":"/café"}`,
+	}
+
+	first, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := first.InsertEvents(ctx, []EventRow{want}); err != nil {
+		first.Close()
+		t.Fatal(err)
+	}
+
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	got, err := reopened.LoadEvents(ctx, want.Timestamp.Add(-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("events after reopen = %+v, want [%+v]", got, want)
+	}
+}
