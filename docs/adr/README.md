@@ -63,3 +63,4 @@ already in this folder were captured retroactively from the design notes in
 | [0006](0006-embedded-zero-build-web-ui.md) | Embedded zero-build web UI | accepted |
 | [0007](0007-geoip-enrichment-at-response-time.md) | GeoIP enrichment at response time | accepted |
 | [0008](0008-operator-only-build-identity.md) | Operator-only build identity, release stamp first | accepted |
+| [0009](0009-temporary-inboxes.md) | Independent temporary inboxes | accepted |

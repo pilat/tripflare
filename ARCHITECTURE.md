@@ -2,7 +2,7 @@
 
 ## Overview
 
-Single Go binary running three long-running servers — DNS, HTTP, and an ACME manager — that share an in-memory registry with SQLite persistence. A periodic flush loop in `main` drains the registry to disk.
+One Go binary runs DNS, HTTP, ACME and optional inbound SMTP. Mail bypasses the tracker registry. A periodic flush loop in `main` drains the registry to disk.
 
 ```
                          ┌──────────────────┐
@@ -31,13 +31,18 @@ Single Go binary running three long-running servers — DNS, HTTP, and an ACME m
               │    Store    │
               │  (SQLite)   │
               └─────────────┘
+                     ▲
+          ┌──────────┴─────────────┐
+          │                        │
+   SMTP receiver (:25)     HTTPS inbox API
+   optional STARTTLS       owner access only
 ```
 
 ## Components
 
 ### Registry (`internal/registry/`)
 
-In-memory primary store. All reads and writes go through the registry — SQLite is only for persistence.
+In-memory primary store. Slug and event operations go through the registry.
 
 - **Slug CRUD**: `CreateSlug`, `GetSlug`, `DeleteSlug`, `ListSlugs` (filtered by owner)
 - **Event recording**: `RecordDNS` and `RecordHTTP` append to a per-slug event slice
@@ -50,7 +55,7 @@ The registry tracks a `dirty` flag and `flushedCount` per slug to flush only new
 
 ### Store (`internal/store/`)
 
-SQLite persistence layer behind the registry. Uses WAL mode for concurrent reads.
+SQLite stores registry snapshots and inboxes. One pooled connection serializes writes in WAL mode.
 
 **Schema:**
 
@@ -73,6 +78,19 @@ CREATE TABLE events (
 
 CREATE INDEX idx_events_slug ON events(slug);
 CREATE INDEX idx_events_timestamp ON events(timestamp);
+
+CREATE TABLE inboxes (
+    id TEXT PRIMARY KEY, owner TEXT NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL
+);
+CREATE INDEX idx_inboxes_owner ON inboxes(owner, expires_ms);
+CREATE INDEX idx_inboxes_expiry ON inboxes(expires_ms);
+CREATE TABLE mail_messages (
+    id INTEGER PRIMARY KEY, inbox_id TEXT NOT NULL, sender TEXT NOT NULL,
+    subject TEXT NOT NULL, body TEXT NOT NULL, received_ms INTEGER NOT NULL
+);
+CREATE INDEX idx_mail_inbox ON mail_messages(inbox_id, id);
+CREATE TRIGGER inbox_delete_messages AFTER DELETE ON inboxes
+    BEGIN DELETE FROM mail_messages WHERE inbox_id = OLD.id; END;
 ```
 
 The `data` JSON column stores type-specific details:
@@ -86,7 +104,8 @@ Authoritative DNS server using `miekg/dns`. Listens on both UDP and TCP.
 - **A/AAAA queries** for `*.domain.com` and bare `domain.com`: responds with configured external IP
 - **NS/SOA queries** for bare domain: returns configured nameservers
 - **TXT queries** for `_acme-challenge.domain.com`: reads from challenge store
-- **NXDOMAIN** for everything else
+- **MX** at the zone apex only when SMTP is enabled, preference 10, target the apex itself
+- **NXDOMAIN** for names outside the zone
 - **Event recording**: logs DNS queries for known slugs to the registry (extracts slug from subdomain, supports nested subdomains like `prefix.slug.domain.com`)
 - **EDNS Client Subnet**: extracts and records `EDNS0_SUBNET` when present
 - **TTL=1** on all A/AAAA responses to prevent caching
@@ -111,7 +130,9 @@ Standard `net/http` server with two listeners.
   - `DELETE /api/slugs/{slug}` — delete slug (from registry and store)
   - `GET /api/slugs/{slug}/events` — SSE event stream (replays history, then live)
   - `DELETE /api/slugs/{slug}/events` — clear events
-  - `GET /api/version` — build identity of the running binary (version, commit, commit date)
+  - `GET /api/inboxes`, `POST /api/inboxes` — list or create an independent inbox
+  - `GET /api/inboxes/{id}`, `DELETE /api/inboxes/{id}` — read or remove an owned inbox and its mail
+  - `GET /api/version` — build identity of the running binary (version, commit, commit date) and optional `inbox_domain`
   - `GET /tripflare`, `/tripflare/style.css` — embedded web UI
 
 **Key design:**
@@ -121,6 +142,14 @@ Standard `net/http` server with two listeners.
 - Rate limiting via token bucket (key: `IP:slug`) before recording events
 - UI is embedded via `go:embed` — no runtime filesystem reads
 - Build identity is served only by the authenticated `GET /api/version` — never on tracking subdomains, in a 401, or as a `Server`/version header (ADR-0008)
+
+### SMTP receiver (`internal/smtpserver/`)
+
+Setting `listen.smtp` enables the receiver, apex MX, authenticated inbox API and dashboard entry together. The receiver uses the ACME certificate callback for STARTTLS. It accepts a single active local recipient, checks again on delivery and acknowledges only after a SQLite write. The MIME parser extracts a text preview and discards attachments. The browser renders text without fetching resources from mail.
+
+The listener caps concurrent connections at 16, limits delivery to 1 MiB and bounds the lifetime of a connection to two minutes. The [local server-only copy of go-smtp](third_party/go-smtp/README.md) carries fixes for interrupted transfers and size accounting. Build from the checkout so Go resolves the local module.
+
+The store checks expiry on every operation. The flush loop reclaims expired inboxes and the deletion trigger removes their mail. See [ADR-0009](docs/adr/0009-temporary-inboxes.md).
 
 ### ACME Manager (`internal/acme/`)
 
@@ -175,7 +204,7 @@ Static tracking responses.
 
 ### Build Info (`internal/buildinfo/`)
 
-Resolves the running binary's build identity (version, commit, commit date) with a pure function. `main` resolves it once and injects it into the HTTP server.
+Resolves the running binary's build identity (version, commit, commit date) and optional `inbox_domain` with a pure function. `main` resolves it once and injects it into the HTTP server.
 
 - **Release stamp first**: when goreleaser's `-ldflags` set `main.version`, the ldflags trio is the identity, `v`-prefixed to match the git tags
 - **Go build info fallback**: otherwise `runtime/debug` build info — tag, pseudo-version or `+dirty`, plus `vcs.revision` / `vcs.time`; `dev` when there is none
@@ -241,7 +270,7 @@ Resolves the running binary's build identity (version, commit, commit date) with
 10. Start ACME manager (goroutine) — load or obtain cert
 11. Start HTTP server (goroutine) — port 80 + 443
 12. Start flush loop (goroutine)
-13. Block on SIGINT/SIGTERM
+13. Serve optional SMTP until cancellation, or wait for SIGINT/SIGTERM
 14. Final flush: registry → store
 15. Shutdown: cancel context → all servers stop → close store
 ```
@@ -249,9 +278,9 @@ Resolves the running binary's build identity (version, commit, commit date) with
 ## Infrastructure Requirements
 
 - **DNS delegation**: domain registrar must set NS records pointing to your server
-- **Ports**: 53 (UDP+TCP), 80, 443 — must be open and not occupied
+- **Ports**: 53 (UDP+TCP), 80, 443 and optionally 25 (TCP) for mail
 - **Privileges**: port 53 requires root or `setcap cap_net_bind_service=+ep`
-- **Disk**: SQLite database + cert storage (minimal, <10MB for typical usage)
+- **Disk**: SQLite database + cert storage plus up to about 33 MiB of active mail per owner before database overhead
 - **Memory**: all active slugs and events live in memory; ~1KB per event
 
 ## Keeping This Document Accurate

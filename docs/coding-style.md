@@ -16,7 +16,7 @@ One package = one responsibility. No `package main` outside of `cmd/`.
 
 Packages come in two kinds:
 
-- **Service packages** — `store`, `registry`, `dns`, `httpserver`, `acme`,
+- **Service packages** — `store`, `registry`, `dns`, `httpserver`, `smtpserver`, `acme`,
   `geoip`, `ratelimit`. Stateful; they export an interface + a private
   implementation.
 - **Plain packages** — `config`, `pixel`, `logging`, `buildinfo`. Data structs
@@ -31,6 +31,7 @@ cmd/tripflare (composition root) ──► imports everything
 
 httpserver ──► buildinfo, config, geoip, pixel, ratelimit, registry, store
 dns        ──► registry, acme
+smtpserver ──► store
 registry   ──► store
 store      ──► (none — pure leaf)
 config, acme, geoip, ratelimit, pixel, logging, buildinfo ──► (none — leaves)
@@ -41,7 +42,7 @@ refactor:
 
 1. **`store` imports no other internal package.** Persistence is a leaf; the
    registry depends on the store, never the reverse.
-2. **Nothing imports `httpserver`, `dns`, or `cmd`.** These are the outer edge —
+2. **Nothing imports `httpserver`, `smtpserver`, `dns`, or `cmd`.** These are the outer edge —
    servers and the composition root. They consume; they are not consumed.
 3. **Only `cmd/tripflare` may import everything.** Wiring lives in `main`, not in
    the packages.
