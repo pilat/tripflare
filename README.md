@@ -1,7 +1,7 @@
 # Tripflare
 
 [![CI](https://github.com/pilat/tripflare/actions/workflows/ci.yml/badge.svg)](https://github.com/pilat/tripflare/actions/workflows/ci.yml)
-![Go](https://img.shields.io/badge/go-1.26%2B-00ADD8?logo=go&logoColor=white)
+![Go](https://img.shields.io/badge/go-1.27.5%2B-00ADD8?logo=go&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **A self-hosted DNS + HTTPS canary in a single Go binary. Mint a unique link, drop it anywhere, and watch exactly who — and what — touches it, in real time.**
