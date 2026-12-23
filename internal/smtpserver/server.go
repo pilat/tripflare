@@ -120,7 +120,7 @@ func (s *session) Mail(from string, options *smtp.MailOptions) error {
 
 func (s *session) Rcpt(to string, _ *smtp.RcptOptions) error {
 	id, domain, ok := strings.Cut(to, "@")
-	if !ok || !strings.EqualFold(domain, s.server.domain) || !validInboxID(id) {
+	if !ok || !s.server.localDomain(domain) || !validInboxID(id) {
 		return errMailboxUnavailable
 	}
 
@@ -226,6 +226,17 @@ func (s *svc) serve(ctx context.Context, rawListener net.Listener) error {
 	}
 
 	return nil
+}
+
+// SMTPUTF8 is disabled. Compare only ASCII domain names, including IDNA A-labels.
+func (s *svc) localDomain(domain string) bool {
+	for i := range len(domain) {
+		if domain[i] >= 128 {
+			return false
+		}
+	}
+
+	return strings.EqualFold(domain, s.domain)
 }
 
 func validInboxID(id string) bool {

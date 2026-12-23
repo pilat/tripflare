@@ -50,6 +50,12 @@ func (b *mailboxBackend) DeliverMail(_ context.Context, id string, msg store.Mai
 	return nil
 }
 
+func TestLocalDomain(t *testing.T) {
+	server := &svc{domain: "inbox.test"}
+	require.True(t, server.localDomain("INBOX.TEST"))
+	require.False(t, server.localDomain("inbox.teſt"))
+}
+
 func TestDeliveryOnlyToExistingLocalMailboxes(t *testing.T) {
 	backend := &mailboxBackend{delivered: make(chan store.MailMessage, 1)}
 	addr := serveSMTP(t, 1<<20, nil, backend)
