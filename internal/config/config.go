@@ -3,7 +3,9 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"strconv"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -18,6 +20,7 @@ type AuthEntry struct {
 }
 
 type LimitsConfig struct {
+	InboxTTL                duration `yaml:"inbox_ttl"`
 	MaxEventsPerSlug        int      `yaml:"max_events_per_slug"`
 	SlugTTL                 duration `yaml:"slug_ttl"`
 	FlushInterval           duration `yaml:"flush_interval"`
@@ -25,6 +28,7 @@ type LimitsConfig struct {
 }
 
 type ListenConfig struct {
+	SMTP  string `yaml:"smtp"`
 	DNS   string `yaml:"dns"`
 	HTTP  string `yaml:"http"`
 	HTTPS string `yaml:"https"`
@@ -83,6 +87,15 @@ func Load(path string) (*Config, error) {
 	return cfg, nil
 }
 
+// InboxTTL returns zero when temporary mailboxes are disabled.
+func (cfg *Config) InboxTTL() time.Duration {
+	if cfg.Listen.SMTP == "" {
+		return 0
+	}
+
+	return cfg.Limits.InboxTTL.Duration()
+}
+
 // Duration returns the underlying time.Duration value.
 func (d duration) Duration() time.Duration {
 	return time.Duration(d)
@@ -102,6 +115,7 @@ func (d *duration) UnmarshalYAML(value *yaml.Node) error {
 func defaultLimits() LimitsConfig {
 	return LimitsConfig{
 		MaxEventsPerSlug:        500,
+		InboxTTL:                duration(24 * time.Hour),
 		SlugTTL:                 duration(12 * time.Hour),
 		FlushInterval:           duration(30 * time.Second),
 		MaxHitsPerSlugPerMinute: 60,
@@ -109,6 +123,10 @@ func defaultLimits() LimitsConfig {
 }
 
 func applyEnvOverrides(cfg *Config) {
+	if v := os.Getenv("TRIPFLARE_LISTEN_SMTP"); v != "" {
+		cfg.Listen.SMTP = v
+	}
+
 	if v := os.Getenv("TRIPFLARE_DOMAIN"); v != "" {
 		cfg.Domain = v
 	}
@@ -151,11 +169,21 @@ func validate(cfg *Config) error {
 		return errors.New("config: acme.email is required when acme.enabled is true")
 	}
 
-	if len(cfg.Auth) == 0 {
+	if cfg.Listen.SMTP != "" {
+		if err := validateSMTP(cfg); err != nil {
+			return err
+		}
+	}
+
+	return validateAuth(cfg.Auth)
+}
+
+func validateAuth(entries []AuthEntry) error {
+	if len(entries) == 0 {
 		return errors.New("config: auth requires at least one entry")
 	}
 
-	for i, entry := range cfg.Auth {
+	for i, entry := range entries {
 		if entry.Username == "" {
 			return fmt.Errorf("config: auth[%d].username is required", i)
 		}
@@ -167,6 +195,24 @@ func validate(cfg *Config) error {
 		if _, err := bcrypt.Cost([]byte(entry.PasswordHash)); err != nil {
 			return fmt.Errorf("config: auth[%d].password_hash is not a valid bcrypt hash", i)
 		}
+	}
+
+	return nil
+}
+
+func validateSMTP(cfg *Config) error {
+	_, port, err := net.SplitHostPort(cfg.Listen.SMTP)
+	if err != nil {
+		return fmt.Errorf("config: listen.smtp: %w", err)
+	}
+
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return errors.New("config: listen.smtp requires a port between 1 and 65535")
+	}
+
+	if cfg.Limits.InboxTTL.Duration() < time.Millisecond {
+		return errors.New("config: limits.inbox_ttl must be at least 1ms")
 	}
 
 	return nil

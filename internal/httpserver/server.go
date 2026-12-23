@@ -28,6 +28,7 @@ const ctxUsername contextKey = "username"
 
 const (
 	pathUI         = "/tripflare"
+	pathAPIInboxes = "/api/inboxes"
 	pathAPISlugs   = "/api/slugs"
 	pathAPIVersion = "/api/version"
 )
@@ -49,6 +50,7 @@ type svc struct {
 	auth           []config.AuthEntry
 	geo            geoip.Service
 	build          buildinfo.Info
+	inboxTTL       time.Duration
 }
 
 var _ Service = (*svc)(nil)
@@ -65,6 +67,7 @@ func New(
 	auth []config.AuthEntry,
 	geo geoip.Service,
 	build buildinfo.Info,
+	inboxTTL time.Duration,
 ) Service {
 	return &svc{
 		domain:         domain,
@@ -77,6 +80,7 @@ func New(
 		auth:           auth,
 		geo:            geo,
 		build:          build,
+		inboxTTL:       inboxTTL,
 	}
 }
 
@@ -223,6 +227,8 @@ func (s *svc) handleBareDomain(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/":
 		s.handleRoot(w, r)
+	case r.URL.Path == pathAPIInboxes || strings.HasPrefix(r.URL.Path, pathAPIInboxes+"/"):
+		s.handleInboxAPI(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/"):
 		authed, ok := s.requireAuth(w, r)
 		if !ok {

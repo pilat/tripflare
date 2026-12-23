@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 	"github.com/pilat/tripflare/internal/logging"
 	"github.com/pilat/tripflare/internal/ratelimit"
 	"github.com/pilat/tripflare/internal/registry"
+	"github.com/pilat/tripflare/internal/smtpserver"
 	"github.com/pilat/tripflare/internal/store"
 )
 
@@ -33,7 +35,10 @@ var (
 	date    = "unknown"
 )
 
-const rateLimitGCMaxAge = 1 * time.Hour
+const (
+	rateLimitGCMaxAge = 1 * time.Hour
+	maxMailBytes      = 1 << 20
+)
 
 func main() {
 	configPath := flag.String("config", "config.yaml", "path to config file")
@@ -92,13 +97,10 @@ func run(ctx context.Context, cfg *config.Config, cancel context.CancelFunc, bui
 	defer eventStore.Close()
 	defer geo.Close()
 
-	if err := startServers(ctx, cfg, reg, eventStore, accessLimit, geo, cancel, build); err != nil {
+	if err := serve(ctx, cfg, reg, eventStore, accessLimit, geo, cancel, build); err != nil {
 		return err
 	}
 
-	go flushLoop(ctx, reg, eventStore, cfg.Limits.FlushInterval.Duration(), accessLimit)
-
-	<-ctx.Done()
 	slog.Info("shutting down")
 
 	if err := reg.FlushTo(context.Background(), eventStore); err != nil {
@@ -145,7 +147,7 @@ func initServices(
 	return eventStore, reg, geo, accessLimit, nil
 }
 
-func startServers(
+func serve(
 	ctx context.Context,
 	cfg *config.Config,
 	reg registry.Service,
@@ -157,7 +159,15 @@ func startServers(
 ) error {
 	challengeStore := acme.NewChallengeStore()
 
-	dnsServer, err := dns.New(cfg.Domain, cfg.ExternalIP, cfg.Listen.DNS, cfg.Nameservers, reg, challengeStore)
+	dnsServer, err := dns.New(
+		cfg.Domain,
+		cfg.ExternalIP,
+		cfg.Listen.DNS,
+		cfg.Nameservers,
+		reg,
+		challengeStore,
+		cfg.InboxTTL() > 0,
+	)
 	if err != nil {
 		return fmt.Errorf("create dns server: %w", err)
 	}
@@ -204,6 +214,7 @@ func startServers(
 		cfg.Auth,
 		geo,
 		build,
+		cfg.InboxTTL(),
 	)
 
 	go func() {
@@ -219,6 +230,22 @@ func startServers(
 		"http", cfg.Listen.HTTP,
 		"https", cfg.Listen.HTTPS,
 	)
+
+	go flushLoop(ctx, reg, eventStore, cfg.Limits.FlushInterval.Duration(), accessLimit)
+
+	if cfg.InboxTTL() == 0 {
+		<-ctx.Done()
+		return nil
+	}
+
+	mail := smtpserver.New(cfg.Domain, cfg.Listen.SMTP, &tls.Config{
+		MinVersion:     tls.VersionTLS12,
+		GetCertificate: acmeManager.GetCertificate,
+	}, maxMailBytes, eventStore)
+	if err := mail.ListenAndServe(ctx); err != nil {
+		cancel()
+		return fmt.Errorf("smtp server: %w", err)
+	}
 
 	return nil
 }

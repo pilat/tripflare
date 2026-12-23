@@ -76,12 +76,274 @@
       });
     }
 
+    function currentPage() {
+      const path = location.hash.replace(/^#\/?/, '');
+      if (path === 'inboxes') return { slug: null, inboxID: '' };
+      if (path.startsWith('inboxes/')) return { slug: null, inboxID: path.slice('inboxes/'.length) };
+      return { slug: path || null, inboxID: null };
+    }
+
+    function inboxPath(id) {
+      return '/api/inboxes' + (id ? '/' + encodeURIComponent(id) : '');
+    }
+
+    function inboxLink(id) {
+      return '#/inboxes' + (id ? '/' + encodeURIComponent(id) : '');
+    }
+
+    function mailTime(timestamp) {
+      return new Date(timestamp).toLocaleString(undefined, {
+        dateStyle: 'medium', timeStyle: 'short',
+      });
+    }
+
+    function inboxIsActive(inbox, now = Date.now()) {
+      return Date.parse(inbox.expires_at) > now;
+    }
+
+    class Inboxes extends Component {
+      state = {
+        inboxes: [],
+        inbox: null,
+        loadingList: true,
+        loadingInbox: false,
+        listError: null,
+        createError: null,
+        inboxError: null,
+        creating: false,
+        deleting: false,
+        copyStatus: '',
+      };
+
+      componentDidMount() {
+        this.loadList();
+        this.loadInbox(this.props.id);
+      }
+
+      componentDidUpdate(previous) {
+        if (previous.id !== this.props.id) this.loadInbox(this.props.id);
+        this.scheduleExpiry();
+      }
+
+      componentWillUnmount() {
+        this.listRequest?.abort();
+        this.inboxRequest?.abort();
+        this.changeRequest?.abort();
+        clearTimeout(this.expiryTimer);
+      }
+
+      scheduleExpiry() {
+        clearTimeout(this.expiryTimer);
+        const { inboxes, inbox } = this.state;
+        const deadlines = inboxes.map(box => Date.parse(box.expires_at));
+        if (inbox?.id === this.props.id) deadlines.push(Date.parse(inbox.expires_at));
+        if (deadlines.length === 0) return;
+
+        const delay = Math.max(0, Math.min(...deadlines) - Date.now());
+        this.expiryTimer = setTimeout(() => {
+          const now = Date.now();
+          const current = this.state.inbox;
+          const expired = current?.id === this.props.id && !inboxIsActive(current, now);
+          if (expired) this.inboxRequest?.abort();
+          this.setState(s => ({
+            inboxes: s.inboxes.filter(box => inboxIsActive(box, now)),
+            ...(expired && {
+              inbox: null,
+              loadingInbox: false,
+              inboxError: 'This inbox has expired.',
+              copyStatus: '',
+            }),
+          }));
+        }, Math.min(delay, 2147483647));
+      }
+
+      async loadList() {
+        this.listRequest?.abort();
+        const request = new AbortController();
+        this.listRequest = request;
+        this.setState({ loadingList: true, listError: null });
+        try {
+          const res = await fetch(inboxPath(), { cache: 'no-store', signal: request.signal });
+          if (!res.ok) throw new Error('Could not load inboxes.');
+          const inboxes = (await res.json()).filter(box => inboxIsActive(box));
+          if (!request.signal.aborted) this.setState({ inboxes, loadingList: false });
+        } catch (_) {
+          if (!request.signal.aborted) this.setState({ listError: 'Could not load inboxes.', loadingList: false });
+        }
+      }
+
+      async loadInbox(id) {
+        this.inboxRequest?.abort();
+        const request = new AbortController();
+        this.inboxRequest = request;
+        this.setState(s => ({
+          inbox: s.inbox?.id === id ? s.inbox : null,
+          loadingInbox: !!id,
+          inboxError: null,
+          copyStatus: '',
+        }));
+        if (!id) return;
+
+        try {
+          const res = await fetch(inboxPath(id), { cache: 'no-store', signal: request.signal });
+          if (res.status === 404) throw new Error('This inbox is unavailable or has expired.');
+          if (!res.ok) throw new Error('Could not load messages.');
+          const inbox = await res.json();
+          if (!inboxIsActive(inbox)) throw new Error('This inbox has expired.');
+          if (!request.signal.aborted) this.setState({ inbox, loadingInbox: false });
+        } catch (err) {
+          if (!request.signal.aborted) {
+            this.setState({ inbox: null, inboxError: err.message, loadingInbox: false });
+          }
+        }
+      }
+
+      async createInbox() {
+        this.setState({ creating: true, createError: null });
+        const request = new AbortController();
+        this.changeRequest = request;
+        try {
+          const res = await fetch(inboxPath(), { method: 'POST', cache: 'no-store', signal: request.signal });
+          if (res.status === 409) throw new Error('Inbox limit reached. Delete an inbox or wait for one to expire.');
+          if (!res.ok) throw new Error('Could not create an inbox.');
+          const inbox = await res.json();
+          if (request.signal.aborted) return;
+          this.setState({ creating: false });
+          this.loadList();
+          location.hash = inboxLink(inbox.id);
+        } catch (err) {
+          if (!request.signal.aborted) {
+            this.setState({ creating: false, createError: err.message });
+          }
+        }
+      }
+
+      async deleteInbox(id) {
+        if (!confirm('Delete this inbox and all its messages?')) return;
+        this.setState({ deleting: true, inboxError: null });
+        const request = new AbortController();
+        this.changeRequest = request;
+        try {
+          const res = await fetch(inboxPath(id), { method: 'DELETE', cache: 'no-store', signal: request.signal });
+          if (!res.ok && res.status !== 404) throw new Error('Could not delete the inbox.');
+          if (request.signal.aborted) return;
+          if (this.props.id === id) this.inboxRequest?.abort();
+          this.setState(s => ({
+            deleting: false,
+            inboxes: s.inboxes.filter(inbox => inbox.id !== id),
+            inbox: s.inbox?.id === id ? null : s.inbox,
+          }));
+          if (location.hash === inboxLink(id)) location.hash = inboxLink();
+          this.loadList();
+        } catch (_) {
+          if (request.signal.aborted) return;
+          this.setState({ deleting: false });
+          if (this.props.id === id) this.setState({ inboxError: 'Could not delete the inbox.' });
+        }
+      }
+
+      async copyAddress(id, address) {
+        let copyStatus = 'Address copied.';
+        try {
+          await navigator.clipboard.writeText(address);
+        } catch (_) {
+          copyStatus = 'Could not copy. Select the address to copy it.';
+        }
+        if (this.props.id === id) this.setState({ copyStatus });
+      }
+
+      render({ id, build }, state) {
+        const { inboxes, loadingList, loadingInbox, listError, createError, inboxError, creating, deleting, copyStatus } = state;
+        const inbox = state.inbox?.id === id && inboxIsActive(state.inbox) ? state.inbox : null;
+        return html`
+          <header>
+            <div class="header-row">
+              <h1>Tripflare</h1>
+              ${buildLine(build)}
+            </div>
+            <p><a class="quiet-link" href="#/"><span aria-hidden="true">←</span> Trackers</a></p>
+          </header>
+          <div class="inboxes-heading">
+            <h2>Temporary inboxes</h2>
+            <button type="button" class="primary" disabled=${creating || deleting} onClick=${() => this.createInbox()}>
+              ${creating ? 'Creating…' : 'Create inbox'}
+            </button>
+          </div>
+          ${listError && html`<p class="inbox-error" role="alert">
+            ${listError} <button type="button" class="copy-btn" onClick=${() => this.loadList()}>Reload list</button>
+          </p>`}
+          ${createError && html`<p class="inbox-error" role="alert">${createError}</p>`}
+          <div class="inboxes-layout ${id ? 'has-selection' : ''}">
+            <aside class="inboxes-list" aria-label="Your inboxes">
+              <h3>Your inboxes</h3>
+              ${inboxes.length > 0
+                ? html`<ul>
+                    ${inboxes.map(box => html`
+                      <li key=${box.id}>
+                        <a href=${inboxLink(box.id)} aria-current=${box.id === id ? 'page' : undefined}>
+                          <span>${box.address}</span>
+                          <span class="text-muted">${timeLeft(box.expires_at)}</span>
+                        </a>
+                      </li>`)}
+                  </ul>`
+                : html`<p class="inboxes-list-empty" role="status">${loadingList ? 'Loading inboxes…' : 'No inboxes yet.'}</p>`}
+            </aside>
+            <section class="inbox-pane" aria-label="Inbox messages">
+              ${id && html`<a class="quiet-link inbox-list-link" href=${inboxLink()}>
+                <span aria-hidden="true">←</span> All inboxes
+              </a>`}
+              ${inboxError && html`<p class="inbox-error" role="alert">
+                ${inboxError} ${!inbox && html`<button type="button" class="copy-btn" onClick=${() => this.loadInbox(id)}>Retry</button>`}
+              </p>`}
+              ${inbox ? html`
+                <div class="inbox-address">
+                  <div>
+                    <h3>${inbox.address}</h3>
+                    <p class="text-muted">Expires <time dateTime=${inbox.expires_at}>${mailTime(inbox.expires_at)}</time></p>
+                  </div>
+                  <button type="button" class="copy-btn" onClick=${() => this.copyAddress(id, inbox.address)}>Copy address</button>
+                </div>
+                ${copyStatus && html`<p class="text-muted" role="status">${copyStatus}</p>`}
+                <div class="inbox-toolbar">
+                  <h3>Messages</h3>
+                  <div>
+                    <button type="button" class="copy-btn" disabled=${loadingInbox || deleting}
+                      onClick=${() => this.loadInbox(id)}>${loadingInbox ? 'Refreshing…' : 'Refresh'}</button>
+                    <button type="button" class="copy-btn danger-btn" disabled=${creating || deleting}
+                      onClick=${() => this.deleteInbox(id)}>${deleting ? 'Deleting…' : 'Delete inbox'}</button>
+                  </div>
+                </div>
+                ${inbox.messages.length === 0
+                  ? html`<p class="inbox-empty">No messages yet. Send an email to this address, then refresh.</p>`
+                  : html`<div class="inbox-messages">
+                      ${inbox.messages.map(mail => html`
+                        <details key=${mail.id} class="mail-message">
+                          <summary>
+                            <span class="mail-envelope">
+                              <strong dir="auto">${mail.subject || '(no subject)'}</strong>
+                              <span class="mail-sender" dir="auto">${mail.from || '(no sender)'}</span>
+                              <time dateTime=${mail.received_at}>${mailTime(mail.received_at)}</time>
+                            </span>
+                          </summary>
+                          ${mail.body
+                            ? html`<pre class="mail-body" dir="auto">${mail.body}</pre>`
+                            : html`<p class="mail-body text-muted">No plain-text body.</p>`}
+                        </details>`)}
+                    </div>`}
+              ` : !inboxError && html`<p class="inbox-empty" role="status">
+                ${id ? 'Loading messages…' : 'Create or select an inbox to receive email.'}
+              </p>`}
+            </section>
+          </div>
+        `;
+      }
+    }
+
     class App extends Component {
       constructor() {
         super();
-        const slug = (location.hash || '').replace(/^#\/?/, '');
         this.state = {
-          slug: slug || null,
+          ...currentPage(),
           domain: null,
           expiresAt: null,
           events: [],
@@ -92,6 +354,7 @@
           slugList: [],
           loadingList: false,
           build: null,
+          loadingBuild: true,
         };
         this.eventSource = null;
         this.expiryTimer = null;
@@ -100,32 +363,32 @@
 
       componentDidMount() {
         this.fetchBuild();
-
-        window.addEventListener('hashchange', () => {
-          const slug = (location.hash || '').replace(/^#\/?/, '');
-          if (slug && slug !== this.state.slug) {
-            this.loadSlug(slug);
-          } else if (!slug) {
-            this.cleanup();
-            this.setState({ slug: null, events: [], status: 'idle', error: null });
-            this.fetchSlugList();
-            this.startListTimer();
-          }
-        });
-
-        if (this.state.slug) {
-          this.loadSlug(this.state.slug);
-        } else {
-          this.fetchSlugList();
-          this.startListTimer();
-        }
+        window.addEventListener('hashchange', this.navigate);
+        this.navigate();
       }
 
       componentWillUnmount() {
+        window.removeEventListener('hashchange', this.navigate);
         this.cleanup();
       }
 
+      navigate = () => {
+        const page = currentPage();
+        if (page.inboxID !== null) {
+          this.cleanup();
+          this.setState({ ...page, events: [], status: 'idle', error: null });
+        } else if (page.slug) {
+          if (page.slug !== this.state.slug || this.state.status === 'idle') this.loadSlug(page.slug);
+        } else {
+          this.cleanup();
+          this.setState({ ...page, events: [], status: 'idle', error: null });
+          this.fetchSlugList();
+          this.startListTimer();
+        }
+      };
+
       cleanup() {
+        this.slugRequest?.abort();
         if (this.eventSource) {
           this.eventSource.close();
           this.eventSource = null;
@@ -151,10 +414,13 @@
 
       async fetchBuild() {
         try {
-          const res = await fetch('/api/version');
+          const res = await fetch('/api/version', { cache: 'no-store' });
           if (!res.ok) return;
           this.setState({ build: await res.json() });
-        } catch (_) {}
+        } catch (_) {
+        } finally {
+          this.setState({ loadingBuild: false });
+        }
       }
 
       startListTimer() {
@@ -197,17 +463,20 @@
 
       async loadSlug(slugID) {
         this.cleanup();
-        this.setState({ slug: slugID, events: [], status: 'loading', error: null });
+        const request = new AbortController();
+        this.slugRequest = request;
+        this.setState({ slug: slugID, inboxID: null, events: [], status: 'loading', error: null });
         try {
-          const res = await fetch('/api/slugs/' + slugID);
+          const res = await fetch('/api/slugs/' + encodeURIComponent(slugID), { signal: request.signal });
           if (!res.ok) {
             if (res.status === 404) {
-              this.setState({ error: 'slug not found', status: 'idle' });
+              if (!request.signal.aborted) this.setState({ error: 'slug not found', status: 'idle' });
               return;
             }
             throw new Error('failed to load slug');
           }
           const data = await res.json();
+          if (request.signal.aborted) return;
           this.setState({
             domain: data.domain,
             expiresAt: data.expires_at,
@@ -216,7 +485,7 @@
           this.connectSSE(slugID);
           this.startExpiryTimer();
         } catch (err) {
-          this.setState({ error: err.message, status: 'idle' });
+          if (!request.signal.aborted) this.setState({ error: err.message, status: 'idle' });
         }
       }
 
@@ -280,8 +549,14 @@
       }
 
       render() {
-        const { slug, domain, expiresAt, events, status, error, creating, newestFirst, build } = this.state;
+        const { slug, inboxID, domain, expiresAt, events, status, error, creating, newestFirst, build, loadingBuild } = this.state;
         const sortedEvents = newestFirst ? [...events].reverse() : events;
+
+        if (inboxID !== null) {
+          if (build?.inbox_domain) return html`<${Inboxes} id=${inboxID} build=${build}/>`;
+          if (loadingBuild) return html`<p class="empty-state" role="status">Loading…</p>`;
+          return html`<p class="empty-state"><a class="quiet-link" href="#/">Return to trackers</a></p>`;
+        }
 
         if (!slug) {
           const { slugList, loadingList } = this.state;
@@ -295,6 +570,7 @@
             </header>
             <div class="dashboard">
               <div class="dashboard-header">
+                ${build?.inbox_domain && html`<a class="inboxes-link" href=${inboxLink()}>Inboxes <span aria-hidden="true">→</span></a>`}
                 <button class="primary" disabled=${creating} onClick=${() => this.createSlug()}>
                   ${creating ? 'Creating...' : 'Create tracker'}
                 </button>

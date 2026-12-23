@@ -12,6 +12,7 @@ listen:
   dns: ":53"
   http: ":80"
   https: ":443"
+  smtp: ""                    # Set to ":25" to enable temporary inboxes and the apex MX record
 
 sqlite_path: "./tripflare.db"
 cert_path: "./certs"
@@ -34,6 +35,7 @@ auth:
 geoip_path: "./geoip"
 
 limits:
+  inbox_ttl: "24h"                  # Mail expires with its inbox, measured from creation
   max_events_per_slug: 500           # Ring buffer — oldest events evicted when full
   slug_ttl: "48h"                    # Auto-expire slugs after this duration
   flush_interval: "30s"              # How often in-memory data is flushed to SQLite

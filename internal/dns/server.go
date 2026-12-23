@@ -19,6 +19,7 @@ type Service interface {
 }
 
 type svc struct {
+	mailEnabled bool
 	domain      string
 	externalIP  net.IP
 	listenAddr  string
@@ -34,6 +35,7 @@ func New(
 	nameservers []string,
 	reg registry.Service,
 	challenges acme.ChallengeStore,
+	mailEnabled bool,
 ) (Service, error) {
 	ip := net.ParseIP(externalIP)
 	if ip == nil {
@@ -46,7 +48,8 @@ func New(
 	}
 
 	return &svc{
-		domain:      dns.Fqdn(domain),
+		domain:      strings.ToLower(dns.Fqdn(domain)),
+		mailEnabled: mailEnabled,
 		externalIP:  ip,
 		listenAddr:  listenAddr,
 		registry:    reg,
@@ -177,6 +180,13 @@ func (s *svc) handleSubdomain(msg *dns.Msg, q dns.Question) {
 		s.answerA(msg, q)
 	case dns.TypeAAAA:
 		s.answerAAAA(msg, q)
+	case dns.TypeMX:
+		if s.mailEnabled && strings.EqualFold(q.Name, s.domain) {
+			msg.Answer = append(msg.Answer, &dns.MX{
+				Hdr:        dns.RR_Header{Name: q.Name, Rrtype: dns.TypeMX, Class: dns.ClassINET, Ttl: 60},
+				Preference: 10, Mx: s.domain,
+			})
+		}
 	case dns.TypeNS:
 		s.answerNS(msg, q)
 	case dns.TypeSOA:
