@@ -35,9 +35,10 @@ type enrichedEvent struct {
 }
 
 type versionResponse struct {
-	Version string `json:"version"`
-	Commit  string `json:"commit,omitempty"`
-	Date    string `json:"date,omitempty"`
+	Version     string `json:"version"`
+	Commit      string `json:"commit,omitempty"`
+	Date        string `json:"date,omitempty"`
+	InboxDomain string `json:"inbox_domain,omitempty"`
 }
 
 type errorResponse struct {
@@ -49,11 +50,17 @@ func (s *svc) handleRoot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *svc) handleVersion(w http.ResponseWriter) {
-	writeJSON(w, http.StatusOK, versionResponse{
+	resp := versionResponse{
 		Version: s.build.Version,
 		Commit:  s.build.Commit,
 		Date:    s.build.Date,
-	})
+	}
+	if s.inboxTTL > 0 {
+		resp.InboxDomain = s.domain
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *svc) handleCreateSlug(w http.ResponseWriter, r *http.Request) {

@@ -26,6 +26,7 @@ type EventRow struct {
 }
 
 type Service interface {
+	InboxStore
 	InsertEvents(ctx context.Context, events []EventRow) error
 	InsertSlug(ctx context.Context, slug SlugRow) error
 	LoadSlugs(ctx context.Context, since time.Time) ([]SlugRow, error)
@@ -46,6 +47,10 @@ func New(dbPath string) (Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", dbPath, err)
 	}
+
+	// SQLite admits one writer at a time. Queue concurrent mail and flush writes
+	// in database/sql so a competing writer does not fail with SQLITE_BUSY.
+	db.SetMaxOpenConns(1)
 
 	var journalMode string
 	if err := db.QueryRow("PRAGMA journal_mode=WAL").Scan(&journalMode); err != nil {
@@ -177,6 +182,10 @@ func (s *svc) DeleteExpired(ctx context.Context, before time.Time) (int64, error
 
 	defer func() { _ = tx.Rollback() }()
 
+	if _, err := tx.ExecContext(ctx, `DELETE FROM inboxes WHERE expires_ms <= ?`, before.UnixMilli()); err != nil {
+		return 0, fmt.Errorf("delete expired inboxes: %w", err)
+	}
+
 	_, err = tx.ExecContext(ctx,
 		`DELETE FROM events WHERE slug IN (SELECT id FROM slugs WHERE expires_at < ?)`,
 		before.UTC(),
@@ -261,6 +270,18 @@ func migrate(db *sql.DB) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_slug ON events(slug)`,
 		`CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp)`,
+		`CREATE TABLE IF NOT EXISTS inboxes (
+			id TEXT PRIMARY KEY, owner TEXT NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_inboxes_owner ON inboxes(owner, expires_ms)`,
+		`CREATE INDEX IF NOT EXISTS idx_inboxes_expiry ON inboxes(expires_ms)`,
+		`CREATE TABLE IF NOT EXISTS mail_messages (
+			id INTEGER PRIMARY KEY, inbox_id TEXT NOT NULL, sender TEXT NOT NULL,
+			subject TEXT NOT NULL, body TEXT NOT NULL, received_ms INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_mail_inbox ON mail_messages(inbox_id, id)`,
+		`CREATE TRIGGER IF NOT EXISTS inbox_delete_messages AFTER DELETE ON inboxes
+		 BEGIN DELETE FROM mail_messages WHERE inbox_id = OLD.id; END`,
 	}
 
 	for _, stmt := range statements {

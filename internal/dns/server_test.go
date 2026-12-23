@@ -16,12 +16,12 @@ func (m *mockChallenges) Delete(fqdn, value string)   {}
 func (m *mockChallenges) GetTXT(fqdn string) []string { return m.records[fqdn] }
 
 func TestNewValidatesIP(t *testing.T) {
-	_, err := New("example.com", "not-an-ip", ":5353", nil, nil, nil)
+	_, err := New("example.com", "not-an-ip", ":5353", nil, nil, nil, false)
 	if err == nil {
 		t.Fatal("expected error for invalid IP")
 	}
 
-	s, err := New("example.com", "1.2.3.4", ":5353", nil, nil, nil)
+	s, err := New("example.com", "1.2.3.4", ":5353", nil, nil, nil, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -183,6 +183,45 @@ func TestIsACMEChallenge(t *testing.T) {
 		t.Run(tt.qname, func(t *testing.T) {
 			if got := s.isACMEChallenge(tt.qname); got != tt.want {
 				t.Errorf("isACMEChallenge(%q) = %v, want %v", tt.qname, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestInboxMX(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		want    bool
+	}{
+		{"example.org.", false, false},
+		{"Example.ORG.", true, true},
+		{"nested.example.org.", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, err := New("example.org", "192.0.2.1", ":53", nil, nil, nil, tc.enabled)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			msg := new(dns.Msg)
+			server.(*svc).handleSubdomain(msg, dns.Question{Name: tc.name, Qtype: dns.TypeMX, Qclass: dns.ClassINET})
+
+			if !tc.want {
+				if len(msg.Answer) != 0 {
+					t.Errorf("unexpected MX %v", msg.Answer)
+				}
+
+				return
+			}
+
+			if len(msg.Answer) != 1 {
+				t.Fatalf("want one MX, got %v", msg.Answer)
+			}
+
+			mx, ok := msg.Answer[0].(*dns.MX)
+			if !ok || mx.Mx != "example.org." || mx.Preference != 10 || mx.Hdr.Name != tc.name {
+				t.Errorf("invalid answer %v", msg.Answer)
 			}
 		})
 	}

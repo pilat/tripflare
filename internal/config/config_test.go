@@ -368,3 +368,40 @@ limits:
 		t.Errorf("max_hits_per_slug_per_minute = %d, want 120", cfg.Limits.MaxHitsPerSlugPerMinute)
 	}
 }
+
+func TestInboxConfig(t *testing.T) {
+	t.Setenv("TRIPFLARE_LISTEN_SMTP", "")
+	base := minimalYAML(t)
+
+	cfg, err := Load(writeConfig(t, base))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg.InboxTTL() != 0 || cfg.Limits.InboxTTL.Duration() != 24*time.Hour {
+		t.Fatal("unexpected inbox defaults")
+	}
+
+	for _, bad := range []string{
+		"listen: {smtp: localhost}",
+		"listen: {smtp: ':0'}",
+		"listen: {smtp: ':65536'}",
+		"listen: {smtp: ':25'}\nlimits: {inbox_ttl: '-1s'}",
+		"listen: {smtp: ':25'}\nlimits: {inbox_ttl: '1ns'}",
+	} {
+		if _, err := Load(writeConfig(t, base+bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+
+	t.Setenv("TRIPFLARE_LISTEN_SMTP", "127.0.0.1:2525")
+
+	cfg, err = Load(writeConfig(t, base+"listen: {smtp: ':25'}\nlimits: {inbox_ttl: '30m'}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if cfg.Listen.SMTP != "127.0.0.1:2525" || cfg.InboxTTL() != 30*time.Minute {
+		t.Fatal("inbox overrides ignored")
+	}
+}

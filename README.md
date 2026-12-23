@@ -24,7 +24,7 @@ Each event lands in the dashboard the instant it happens — geo-enriched, with 
 
 ## How it works
 
-A single binary runs three concurrent subsystems — a DNS server, an HTTP server, and an ACME manager — sharing one in-memory registry that's persisted to SQLite.
+One binary runs DNS, HTTP, certificate management and an optional incoming mail service. The registry persists events to SQLite. Temporary inboxes store mail directly in SQLite.
 
 ```mermaid
 flowchart TD
@@ -37,7 +37,11 @@ flowchart TD
     db[("SQLite<br/>WAL")]
     ui["Web UI + SSE<br/>/tripflare"]
 
-    main --> dns & http & acme
+    smtp["Optional SMTP receiver<br/>:25"]
+    main --> dns & http & acme & smtp
+    smtp -->|deliver mail| db
+    http -->|manage inboxes| db
+    acme -.->|GetCertificate| smtp
     dns -->|record DNS events| reg
     http -->|record HTTP events| reg
     http --- ui
@@ -218,6 +222,18 @@ Files are matched by keyword — any `.mmdb` whose name contains `country` or `a
 
 ---
 
+## Temporary inboxes
+
+Use a dedicated domain that receives no other mail. Enabling inboxes publishes an MX record pointing to the domain itself. Only active inbox addresses accept mail. Other recipients, including existing addresses on another provider, will be rejected.
+
+1. Allow inbound TCP port 25 on the server and check that your hosting provider allows incoming SMTP.
+2. Set `smtp: ":25"` under the existing `listen` section and restart Tripflare. Use a publicly trusted certificate for production. STARTTLS uses the HTTPS certificate and is optional for sending servers.
+3. In the dashboard open **Inboxes → Create inbox → Copy address**. Send a test message and choose **Refresh** to read it. Each address is random and independent of tracker links.
+
+Each user can have 10 active inboxes. An inbox accepts up to 50 messages of up to 1 MiB each, one recipient per delivery. The sender is unverified. Only the sender, subject, receipt time and up to 64 KiB of text are kept. HTML is converted to text when a plain version is unavailable. Attachments are discarded. Tripflare never sends or forwards mail.
+
+By default, the inbox expires 24 hours after creation, even if it has new mail. **Delete inbox** removes it early. Expired inboxes become inaccessible immediately and are removed from SQLite on the next cleanup. Protect the database and backups as you would any private mail. Disabling SMTP hides inboxes and stops delivery while existing mail continues to age out.
+
 ## Configuration reference
 
 `config.yaml` is the source of truth; environment variables override individual fields.
@@ -234,6 +250,8 @@ Files are matched by keyword — any `.mmdb` whose name contains `country` or `a
 | `acme.email` | `TRIPFLARE_ACME_EMAIL` | — | ACME account email (required if enabled) |
 | `acme.staging` | — | `true` | Use Let's Encrypt staging |
 | `geoip_path` | `TRIPFLARE_GEOIP_PATH` | — | Directory with `.mmdb` files |
+| `listen.smtp` | `TRIPFLARE_LISTEN_SMTP` | `""` | SMTP listen address. Empty disables inboxes and MX publication |
+| `limits.inbox_ttl` | — | `"24h"` | Lifetime of newly created inboxes |
 | `limits.slug_ttl` | — | `"12h"` | Slug expiration duration |
 | `limits.max_events_per_slug` | — | `500` | Ring-buffer size per slug |
 | `limits.flush_interval` | — | `"30s"` | Registry → SQLite flush interval |
